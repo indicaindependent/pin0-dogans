@@ -24,7 +24,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="dogan", description="Pin 0 Dogans: Calla (build) and Todash (console).")
     ap.add_argument("--version", action="version", version=__version__)
     sp = ap.add_subparsers(dest="cmd", required=True)
-    sp.add_parser("setpass"); sp.add_parser("serve"); sp.add_parser("doctor"); sp.add_parser("list"); sp.add_parser("node-install")
+    sp.add_parser("setpass").add_argument("--stdin", action="store_true", help="read one line from standard input (for scripted installs)"); sp.add_parser("serve"); sp.add_parser("doctor"); sp.add_parser("list"); sp.add_parser("node-install")
     for c in ("install", "build", "publish", "stop", "delete"):
         sp.add_parser(c).add_argument("project")
     n = sp.add_parser("new"); n.add_argument("project"); n.add_argument("template", choices=sorted(TEMPLATES))
@@ -32,8 +32,11 @@ def main(argv=None):
     o = ap.parse_args(argv)
     conf = config.load()
     if o.cmd == "setpass":
-        p1 = getpass.getpass("New passphrase (12+ characters): ")
-        if len(p1) < 12 or p1 != getpass.getpass("Again: "): print("Not set."); return 1
+        if o.stdin:
+            p1 = sys.stdin.readline().rstrip("\n"); p2 = p1
+        else:
+            p1 = getpass.getpass("New passphrase (12+ characters): "); p2 = getpass.getpass("Again: ")
+        if len(p1) < 12 or p1 != p2: print("Not set."); return 1
         config.CONF_DIR.mkdir(parents=True, exist_ok=True); f = config.CONF_DIR / "passphrase"; f.write_text(G.hash_pass(p1)); os.chmod(f, 0o600); print("Set."); return 0
     if o.cmd == "serve":
         if not (config.CONF_DIR / "passphrase").exists(): print("Run dogan setpass first."); return 1
