@@ -1,0 +1,149 @@
+"""Calla: real projects in the sandbox. Create, write, install, build, publish locally, stop."""
+import json, os, signal, subprocess, sys, urllib.request
+from pathlib import Path
+from .sandbox import Refused
+
+TEMPLATES = {
+    "static": {
+        "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>New Calla site</title><link rel=\"stylesheet\" href=\"style.css\"></head><body><main><h1>New Calla site</h1><p id=\"msg\">Edit index.html to begin.</p></main><script src=\"app.js\"></script></body></html>\n",
+        "style.css": "body{font:18px/1.5 system-ui,sans-serif;margin:0;background:#0B1015;color:#E9EFF5}main{max-width:44rem;margin:0 auto;padding:2rem}\n",
+        "app.js": "document.getElementById('msg').textContent += ' Built with Calla.';\n",
+    },
+    "vite": {
+        "package.json": json.dumps({"name": "calla-app", "private": True, "type": "module",
+                                    "scripts": {"dev": "vite", "build": "vite build", "preview": "vite preview"},
+                                    "devDependencies": {"vite": "latest"}}, indent=2) + "\n",
+        "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Calla app</title></head><body><div id=\"app\"></div><script type=\"module\" src=\"/main.js\"></script></body></html>\n",
+        "main.js": "document.querySelector('#app').textContent = 'Hello from a Calla app.';\n",
+    },
+    "express": {
+        "package.json": json.dumps({"name": "calla-api", "private": True, "type": "module",
+                                    "scripts": {"start": "node server.js"}, "dependencies": {"express": "latest"}}, indent=2) + "\n",
+        "server.js": "import express from 'express';\nconst app = express();\napp.get('/api/hello', (req, res) => res.json({ hello: 'from Calla' }));\nconst host = process.env.HOST || '127.0.0.1', port = Number(process.env.PORT || 8490);\napp.listen(port, host, () => console.log(`listening on ${host}:${port}`));\n",
+    },
+}
+MAX_FILE = 512 * 1024
+
+class Calla:
+    def __init__(self, sb, conf):
+        self.sb, self.conf = sb, conf
+
+    def list(self):
+        out = []
+        for p in sorted((self.sb.root / "projects").iterdir()):
+            if p.is_dir():
+                meta = self._meta(p.name)
+                out.append({"name": p.name, "template": meta.get("template"), "published": self._live(p.name)})
+        return out
+
+    def _meta(self, name):
+        f = self.sb.project(name) / ".calla.json"
+        return json.loads(f.read_text()) if f.exists() else {}
+
+    def _save_meta(self, name, m):
+        (self.sb.project(name) / ".calla.json").write_text(json.dumps(m))
+
+    def new(self, name, template):
+        if template not in TEMPLATES:
+            raise Refused("unknown template: %s" % template)
+        p = self.sb.project(name)
+        if p.exists():
+            raise Refused("project exists: %s" % name)
+        p.mkdir(parents=True)
+        for rel, txt in TEMPLATES[template].items():
+            (p / rel).write_text(txt)
+        self._save_meta(name, {"template": template})
+        self.sb.log(action="new", project=name, template=template)
+        return "created %s from %s" % (name, template)
+
+    def write_files(self, name, files):
+        p = self.sb.project(name)
+        if not p.exists():
+            raise Refused("no such project: %s" % name)
+        done = []
+        for f in files:
+            rel, txt = f["path"], f["content"]
+            if len(txt.encode()) > MAX_FILE or rel.startswith(".calla") or "node_modules" in Path(rel).parts:
+                raise Refused("refused file: %s" % rel)
+            dest = self.sb.inside(rel, p)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(txt)
+            done.append(rel)
+        self.sb.log(action="write_files", project=name, files=done)
+        return "wrote %d file(s): %s" % (len(done), ", ".join(done))
+
+    def install(self, name, ticket=None):
+        p = self.sb.project(name)
+        if not (p / "package.json").exists():
+            return 0, "nothing to install (no package.json)"
+        return self.sb.run(["npm", "install", "--no-audit", "--no-fund"], p, ticket)
+
+    def build(self, name, ticket=None):
+        p = self.sb.project(name)
+        if (p / "package.json").exists() and "build" in json.loads((p / "package.json").read_text()).get("scripts", {}):
+            return self.sb.run(["npm", "run", "build"], p, ticket)
+        return 0, "nothing to build (static site)"
+
+    def _port(self, name):
+        used = {self._meta(q.name).get("port") for q in (self.sb.root / "projects").iterdir() if q.is_dir() and q.name != name}
+        lo, hi = self.conf["publish_ports"]
+        for port in range(lo, hi + 1):
+            if port not in used:
+                return port
+        raise Refused("no free publish port")
+
+    def _live(self, name):
+        pid = self._meta(name).get("pid")
+        if not pid:
+            return None
+        try:
+            os.kill(pid, 0)
+            return "%s:%s" % (self.conf["publish_bind"], self._meta(name).get("port"))
+        except OSError:
+            return None
+
+    def publish(self, name, ticket=None):
+        if self._live(name):
+            return "already live at " + self._live(name)
+        p = self.sb.project(name)
+        m = self._meta(name)
+        port = m.get("port") or self._port(name)
+        bind = self.conf["publish_bind"]
+        log = open(self.sb.root / "logs" / ("site-%s.log" % name), "a")
+        if m.get("template") == "express":
+            node = str(self.sb.node_bin() / "node")
+            env = self.sb.env(); env.update({"HOST": bind, "PORT": str(port)})
+            proc = subprocess.Popen([node, "server.js"], cwd=p, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
+        else:
+            root = p / "dist" if (p / "dist").is_dir() else p
+            proc = subprocess.Popen([sys.executable, "-m", "pin0_dogans.serve", "--root", str(root), "--bind", bind, "--port", str(port),
+                                     "--allow", ",".join(self.conf["allow"])], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                                    env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
+        m.update({"pid": proc.pid, "port": port}); self._save_meta(name, m)
+        self.sb.log(ticket=ticket, action="publish", project=name, bind=bind, port=port, pid=proc.pid)
+        return "live at http://%s:%s (pid %s)" % (bind, port, proc.pid)
+
+    def stop(self, name, ticket=None):
+        m = self._meta(name)
+        pid = m.pop("pid", None)
+        if pid:
+            try: os.killpg(pid, signal.SIGTERM)
+            except OSError: pass
+        self._save_meta(name, m)
+        self.sb.log(ticket=ticket, action="stop", project=name)
+        return "stopped" if pid else "was not running"
+
+    def draft(self, name, prompt, model_url, opener=urllib.request.urlopen):
+        """Ask the local model for files. Returns a proposal only; nothing is written here."""
+        sysmsg = ("You write small web projects. Reply with JSON only: {\"files\":[{\"path\":\"relative/path\",\"content\":\"...\"}]}. "
+                  "Relative paths only, no node_modules, at most 8 files.")
+        body = json.dumps({"messages": [{"role": "system", "content": sysmsg}, {"role": "user", "content": prompt}],
+                           "temperature": 0.2, "max_tokens": 4000}).encode()
+        r = opener(urllib.request.Request(model_url, data=body, headers={"Content-Type": "application/json"}), timeout=300)
+        txt = json.loads(r.read())["choices"][0]["message"]["content"]
+        s, e = txt.find("{"), txt.rfind("}")
+        files = json.loads(txt[s:e + 1])["files"][:8]
+        clean = [{"path": str(f["path"]), "content": str(f["content"])} for f in files]
+        for f in clean:
+            self.sb.inside(f["path"], self.sb.project(name))
+        return clean
