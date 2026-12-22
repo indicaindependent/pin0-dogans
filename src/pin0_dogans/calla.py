@@ -135,7 +135,7 @@ class Calla:
             proc = subprocess.Popen([sys.executable, "-m", "pin0_dogans.serve", "--root", str(root), "--bind", bind, "--port", str(port),
                                      "--allow", ",".join(self.conf["allow"])], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
                                     env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
-        m.update({"pid": proc.pid, "port": port}); self._save_meta(name, m)
+        m.update({"pid": proc.pid, "port": port}); self._save_meta(name, m); self._write_routes()
         time.sleep(1.5)
         wrong = [a for a in listen_addrs(port) if a != bind]
         if wrong:
@@ -144,7 +144,20 @@ class Calla:
         self.sb.log(ticket=ticket, action="publish", project=name, bind=bind, port=port, pid=proc.pid)
         return "live at http://%s:%s (pid %s)" % (bind, port, proc.pid)
 
+    def _write_routes(self):
+        """Front door: {name: port} for every live app, written atomically. A root unit validates it; dogan never runs Caddy."""
+        f = self.conf.get("routes_file")
+        if not f: return
+        pr = self.sb.root / "projects"
+        live = {q.name: self._meta(q.name).get("port") for q in sorted(pr.iterdir()) if q.is_dir() and self._live(q.name)} if pr.exists() else {}
+        tmp = f + ".tmp"
+        with open(tmp, "w") as fh: json.dump(live, fh)
+        os.chmod(tmp, 0o644); os.replace(tmp, f)
+
     def stop(self, name, ticket=None):
+        r = self._stop(name, ticket); self._write_routes(); return r
+
+    def _stop(self, name, ticket=None):
         m = self._meta(name)
         pid = m.pop("pid", None)
         if pid:

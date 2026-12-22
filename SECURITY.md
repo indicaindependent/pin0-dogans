@@ -6,4 +6,6 @@ The sandbox is a dedicated unprivileged account (`dogan`) and its folder, not a 
 
 Report a vulnerability privately from this repository's Security tab ("Report a vulnerability"). Supported: the latest release.
 
+Signed handoff (0.2.0): when `handoff_key` is set, a request signed by the Pin 0 page counts as signed in. The key must be readable only by the page's account and the `dogan` account. Signatures are valid for 30 seconds and once only, and Calla must stay on loopback.
+
 What the account check covers: `dogan` refuses to run as root or as an account whose `~/.ssh` holds keys. It does not check sudo rights, so never give the `dogan` account sudo (the install steps don't).

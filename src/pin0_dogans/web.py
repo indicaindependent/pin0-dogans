@@ -1,5 +1,5 @@
 """The Calla page: allow-listed, passphrase, same-origin POSTs, strict CSP. Every action is a ticket you confirm."""
-import http.cookies, json, secrets, ssl, time
+import hashlib, hmac, http.cookies, json, secrets, ssl, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import gate as G
 from .calla import Calla, TEMPLATES
@@ -49,7 +49,8 @@ $('out-btn').onclick=async()=>{await api('/api/logout',{});location.reload()};ap
 
 def make_handler(conf, sb, gate):
     calla = Calla(sb, conf)
-    sessions, fails = {}, {}
+    sessions, fails, seen = {}, {}, {}
+    hk = open(conf["handoff_key"], "rb").read().strip() if conf.get("handoff_key") else None   # shared with the Pin 0 page; root:pin0build 0640
     stored = (CONF_DIR / "passphrase").read_text().strip() if (CONF_DIR / "passphrase").exists() else None
 
     class H(BaseHTTPRequestHandler):
@@ -67,15 +68,26 @@ def make_handler(conf, sb, gate):
             if self.ip() not in conf["allow"]:
                 self.send(403, {"error": "not allowed"}); return False
             return True
+        def signed(self, raw):
+            """Pin 0 page handoff: HMAC-SHA256 over ts, a random nonce, method, path and the body hash; 30 s window; each signature once."""
+            if not hk: return False
+            ts, nonce, sig = self.headers.get("X-Pin0-Ts", ""), self.headers.get("X-Pin0-Nonce", ""), self.headers.get("X-Pin0-Sig", "")
+            if not ts.isdigit() or len(nonce) != 32 or len(sig) != 64 or abs(time.time() - int(ts)) > 30: return False
+            msg = "%s\n%s\n%s\n%s\n%s" % (ts, nonce, self.command, self.path, hashlib.sha256(raw).hexdigest())
+            if not hmac.compare_digest(hmac.new(hk, msg.encode(), hashlib.sha256).hexdigest(), sig): return False
+            now = time.time()
+            for k in [k for k, v in seen.items() if now - v > 60]: seen.pop(k, None)
+            if sig in seen: return False
+            seen[sig] = now; return True
         def sess(self):
+            if getattr(self, "_signed", False): return True
             c = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
             s = c.get("calla"); return bool(s and sessions.get(s.value, 0) > time.time())
         def body(self):
-            n = int(self.headers.get("Content-Length") or 0)
-            if n < 0 or n > 1_000_000: raise Refused("bad request size")
-            return json.loads(self.rfile.read(n) or b"{}")
+            return json.loads(self._raw or b"{}")
         def do_GET(self):
             if not self.allowed(): return
+            self._signed = self.signed(b"")
             p = self.path.split("?")[0]
             if p == "/": return self.send(200, HTML, "text/html; charset=utf-8")
             if p == "/app.css": return self.send(200, CSS, "text/css")
@@ -89,8 +101,11 @@ def make_handler(conf, sb, gate):
             self.send(404, {})
         def do_POST(self):
             if not self.allowed(): return
+            n = int(self.headers.get("Content-Length") or 0)
+            if n < 0 or n > 1_000_000: return self.send(400, {"error": "bad request size"})
+            self._raw = self.rfile.read(n); self._signed = self.signed(self._raw)
             scheme = "https" if conf.get("tls_cert") else "http"
-            if self.headers.get("Origin") != "%s://%s" % (scheme, self.headers.get("Host")): return self.send(403, {"error": "bad origin"})
+            if not self._signed and self.headers.get("Origin") != "%s://%s" % (scheme, self.headers.get("Host")): return self.send(403, {"error": "bad origin"})
             p = self.path.split("?")[0]
             try:
                 b = self.body()
@@ -104,7 +119,9 @@ def make_handler(conf, sb, gate):
                     fails[self.ip()] = f + [time.time()]; sb.log(action="login_fail", ip=self.ip()); return self.send(401, {})
                 if not self.sess(): return self.send(401, {})
                 if p == "/api/logout":
-                    c = http.cookies.SimpleCookie(self.headers.get("Cookie", "")); sessions.pop(c["calla"].value, None); return self.send(200, {})
+                    c = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+                    if "calla" in c: sessions.pop(c["calla"].value, None)
+                    return self.send(200, {})
                 if p == "/api/propose":
                     return self.send(200, gate.propose(b["action"], b.get("args", {}), "operator"))
                 if p == "/api/draft":
@@ -116,7 +133,8 @@ def make_handler(conf, sb, gate):
                     f = [x for x in fails.get(self.ip(), []) if time.time() - x < 600]
                     if len(f) >= 5: return self.send(429, {"error": "too many wrong passphrases; wait ten minutes"})
                     t = gate.take(b["id"])
-                    if t["strong"] and not G.check_pass(b.get("p") or "", stored):
+                    reconfirmed = self._signed and b.get("reconfirmed") is True   # the Pin 0 page re-checked ITS passphrase
+                    if t["strong"] and not reconfirmed and not G.check_pass(b.get("p") or "", stored):
                         fails[self.ip()] = f + [time.time()]
                         sb.log(ticket=t["id"], action="confirm_refused"); return self.send(403, {"error": "passphrase did not match; nothing ran"})
                     return self.send(200, {"result": execute(t, sb, conf, calla)})
