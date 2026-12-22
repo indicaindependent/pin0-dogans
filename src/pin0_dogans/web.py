@@ -39,7 +39,8 @@ for(const [a,l] of [['install','Install deps'],['build','Build'],['publish','Pub
 const T=$('nt');if(!T.options.length)for(const t of s.templates)T.append(el('option',null,t));const D=$('dp');D.replaceChildren();for(const p of s.projects)D.append(el('option',null,p.name));
 const K=$('tickets');K.replaceChildren();if(!s.tickets.length)K.append(el('p','small','Nothing waiting.'));
 for(const t of s.tickets){const d=el('div','item t');d.append(el('strong',null,t.action),el('span','badge',t.origin==='model'?'PROPOSED BY THE MODEL':'YOU ASKED'));
-d.append(el('pre',null,JSON.stringify(t.args,null,1).slice(0,6000)));const ok=el('button',null,t.strong?'Confirm (passphrase)':'Confirm');ok.type='button';ok.onclick=()=>confirmT(t);const no=el('button','ghost','Cancel');no.type='button';no.onclick=async()=>{await api('/api/cancel',{id:t.id});refresh()};d.append(ok,no);K.append(d)}}
+if(t.files){const ul=el('ul');for(const f of t.files)ul.append(el('li',null,f.path+'  '+f.bytes+' bytes  sha256 '+f.sha256.slice(0,16)));d.append(ul)}
+const full=JSON.stringify(t.args,null,1);d.append(el('pre',null,full.slice(0,6000)));if(full.length>6000)d.append(el('p','note','TRUNCATED: showing 6,000 of '+full.length+' characters. Open the files list above; nothing is written until you confirm.'));const ok=el('button',null,t.strong?'Confirm (passphrase)':'Confirm');ok.type='button';ok.onclick=()=>confirmT(t);const no=el('button','ghost','Cancel');no.type='button';no.onclick=async()=>{await api('/api/cancel',{id:t.id});refresh()};d.append(ok,no);K.append(d)}}
 async function propose(action,args){const r=await api('/api/propose',{action,args});$('out').textContent=r.j.error||('Waiting for your confirm: '+action);refresh()}
 async function confirmT(t){let p=null;if(t.strong){p=prompt('Passphrase to confirm '+t.action);if(!p)return}$('out').textContent='Running '+t.action+'...';const r=await api('/api/confirm',{id:t.id,p});$('out').textContent=r.j.result||r.j.error||('HTTP '+r.s);refresh()}
 $('lf').onsubmit=async e=>{e.preventDefault();const r=await api('/api/login',{p:$('p').value});$('p').value='';if(r.s===200){$('lm').textContent='';show(true)}else $('lm').textContent=r.s===429?'Too many tries. Wait ten minutes.':'Sign in failed.'};
@@ -73,7 +74,7 @@ def make_handler(conf, sb, gate):
             s = c.get("calla"); return bool(s and sessions.get(s.value, 0) > time.time())
         def body(self):
             n = int(self.headers.get("Content-Length") or 0)
-            if n > 1_000_000: raise Refused("request too large")
+            if n < 0 or n > 1_000_000: raise Refused("bad request size")
             return json.loads(self.rfile.read(n) or b"{}")
         def do_GET(self):
             if not self.allowed(): return
@@ -114,8 +115,11 @@ def make_handler(conf, sb, gate):
                 if p == "/api/cancel":
                     gate.take(b["id"]); return self.send(200, {})
                 if p == "/api/confirm":
+                    f = [x for x in fails.get(self.ip(), []) if time.time() - x < 600]
+                    if len(f) >= 5: return self.send(429, {"error": "too many wrong passphrases; wait ten minutes"})
                     t = gate.take(b["id"])
                     if t["strong"] and not G.check_pass(b.get("p") or "", stored):
+                        fails[self.ip()] = f + [time.time()]
                         sb.log(ticket=t["id"], action="confirm_refused"); return self.send(403, {"error": "passphrase did not match; nothing ran"})
                     return self.send(200, {"result": execute(t, sb, conf, calla)})
             except Refused as e:
@@ -125,7 +129,22 @@ def make_handler(conf, sb, gate):
             self.send(404, {})
     return H
 
+def unsafe_user():
+    """Refuse root, and refuse an account that holds SSH keys: Dogans must run as a dedicated user."""
+    import os
+    from pathlib import Path
+    if os.geteuid() == 0:
+        return "refusing to run as root"
+    ssh = Path.home() / ".ssh"
+    if ssh.is_dir() and any(p.name.startswith("id_") or p.suffix in (".pem", ".key") for p in ssh.iterdir()):
+        return "refusing to run as a user with SSH keys (%s); use the dedicated dogan account" % ssh
+    return None
+
 def serve(conf):
+    why = unsafe_user()
+    if why: raise SystemExit(why)
+    if conf["bind"] not in ("127.0.0.1", "::1") and not conf.get("tls_cert"):
+        raise SystemExit("refusing to serve on %s without TLS; set tls_cert and tls_key or bind 127.0.0.1" % conf["bind"])
     sb = Sandbox(conf["sandbox"], conf["cmd_timeout_s"])
     srv = ThreadingHTTPServer((conf["bind"], conf["port"]), make_handler(conf, sb, G.Gate(conf["ticket_ttl_s"])))
     if conf.get("tls_cert"):

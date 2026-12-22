@@ -1,5 +1,6 @@
 """Static file server for a published Calla site: allow-listed, no directory listing, no writes."""
 import argparse, functools
+from pathlib import Path
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 class H(SimpleHTTPRequestHandler):
@@ -14,6 +15,10 @@ class H(SimpleHTTPRequestHandler):
         if self.client_address[0] not in self.allow:
             self.send_error(403); return
         super().do_HEAD()
+    def translate_path(self, path):
+        p = Path(super().translate_path(path)).resolve()
+        root = Path(self.directory).resolve()
+        return str(p) if (p == root or root in p.parents) else str(root / "__refused__")
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()

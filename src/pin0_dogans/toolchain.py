@@ -35,11 +35,14 @@ def install(sandbox, version=None, opener=urllib.request.urlopen):
     dest = tc / "node"
     if dest.exists():
         shutil.rmtree(dest)
+    if not hasattr(tarfile, "data_filter"):
+        tmp.unlink()
+        raise RuntimeError("this Python lacks safe tar extraction; use 3.10.12+, 3.11.4+ or 3.12+")
     with tarfile.open(tmp) as t:
         for m in t.getmembers():
-            if m.name.startswith("/") or ".." in Path(m.name).parts:
+            if m.name.startswith("/") or ".." in Path(m.name).parts or ".." in Path(m.linkname or "").parts:
                 raise RuntimeError("unsafe path in tarball")
-        t.extractall(tc, filter="data") if hasattr(tarfile, "data_filter") else t.extractall(tc)
+        t.extractall(tc, filter="data")
     (tc / name[:-7]).rename(dest)
     tmp.unlink()
     sandbox.log(action="node_install", version=version, sha256=got)

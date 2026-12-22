@@ -1,9 +1,10 @@
 """The operator gate: proposals become tickets; only a confirmed ticket runs. A suggestion is never its own yes."""
-import hashlib, hmac, json, os, secrets, time
+import hashlib, hmac, json, os, re, secrets, time
 from .sandbox import Refused
 
 ACTIONS = {"node_install", "new", "write_files", "install", "build", "publish", "stop", "todash", "delete"}
-STRONG = {"node_install", "install", "publish", "todash", "delete"}   # need the passphrase again
+STRONG = {"node_install", "install", "build", "publish", "todash", "delete"}   # need the passphrase again
+RISKY_FILE = re.compile(r"(^|/)(package\.json|server\.js|[^/]*\.config\.[^/]+)$")
 
 class Gate:
     def __init__(self, ttl=600):
@@ -13,8 +14,15 @@ class Gate:
         if action not in ACTIONS:
             raise Refused("unknown action: %s" % action)
         tid = secrets.token_hex(6)
+        strong = action in STRONG
+        files = None
+        if action == "write_files":
+            files = [{"path": f["path"], "bytes": len(f["content"].encode()), "sha256": hashlib.sha256(f["content"].encode()).hexdigest()}
+                     for f in args.get("files", [])]
+            strong = origin == "model" or any(RISKY_FILE.search(f["path"]) or '"scripts"' in g["content"]
+                                              for f, g in zip(files, args.get("files", [])))
         self.tickets[tid] = {"id": tid, "action": action, "args": args, "origin": origin, "t": time.time(),
-                             "strong": action in STRONG}
+                             "strong": strong, "files": files}
         return self.tickets[tid]
 
     def take(self, tid):

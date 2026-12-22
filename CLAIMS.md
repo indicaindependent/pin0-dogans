@@ -6,4 +6,4 @@
 | Node.js LTS install, checked against SHASUMS256.txt | shipped | Linux x64, 2026-12-21 (Node v26.15.1) | live run | The checksum list itself is not signature-checked |
 | Vite app: install, build, publish, served; Express API published and answering | shipped | Linux x64, 2026-12-21 | live run | Template packages use the latest npm versions at install time |
 | Drafting with the local model | shipped | offline with a stand-in model | tests/test_dogans.py | Quality depends on the local model; large apps will be rough |
-| Todash console on the screen | shipped | offline (command built, terminal and screen checks) | tests/test_dogans.py | Not yet tested on a real desktop |
+| Todash console on the screen | shipped | offline (command built, terminal and screen checks) | tests/test_dogans.py | Not yet tested on a real desktop. Needs a running desktop session; a machine without one gets a clear refusal |

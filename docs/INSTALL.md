@@ -1,7 +1,14 @@
 # Install and settings
 
-1. Install as your normal desktop user: `pip install git+https://github.com/indicaindependent/pin0-dogans`.
-2. `dogan setpass`, then `dogan doctor`. Fix anything marked WARN.
+1. Create a dedicated, unprivileged account and use it only for Dogans. Never run Dogans as your own desktop user, as root, or on a machine that holds keys you can't afford to expose:
+```sh
+sudo useradd -m -s /bin/bash dogan        # not in sudo/wheel
+sudo chmod 700 /home/dogan
+sudo -iu dogan
+python3 -m venv ~/venv && ~/venv/bin/pip install git+https://github.com/indicaindependent/pin0-dogans
+```
+Everything you confirm runs with this account's rights, which is why it must own nothing else. `dogan` refuses to run as root or as an account with SSH keys.
+2. As `dogan`: `~/venv/bin/dogan setpass`, then `~/venv/bin/dogan doctor`. Fix anything marked WARN.
 3. Optional settings in `~/.config/pin0-dogans/config.json` (only the keys you change):
 ```json
 {
@@ -13,10 +20,10 @@
   "publish_bind": "127.0.0.1", "publish_ports": [8490, 8499]
 }
 ```
-To use the page from another computer on your network, set `bind` to the machine's LAN address, put that computer's address in `allow`, turn on TLS with Pin 0's certificate, and allow the port in your firewall for that address only.
+To use the page from another computer on your network, set `bind` to the machine's LAN address, put that computer's address in `allow`, set `tls_cert` and `tls_key` (Pin 0's certificate works; copy it somewhere the `dogan` account can read), and allow the port in your firewall for that address only. `dogan serve` refuses any non-loopback address without TLS.
 4. `dogan node-install` (or the button on the page) puts Node.js LTS in the sandbox.
 5. `dogan serve`.
 
-Todash needs a terminal program (`x-terminal-emulator`, `gnome-terminal`, `konsole`, `xfce4-terminal` or `xterm`) and a running desktop on the configured screen. It runs as the user who started `dogan`.
+Todash needs a terminal program (`x-terminal-emulator`, `gnome-terminal`, `konsole`, `xfce4-terminal` or `xterm`) and a running desktop on the configured screen. The console runs as `dogan`; let that one account draw on your desktop with `xhost +SI:localuser:dogan` (never plain `xhost +`). `dogan doctor` checks that the screen actually answers.
 
-Remove: `pip uninstall pin0-dogans`, then delete the sandbox folder and `~/.config/pin0-dogans`. Nothing else is left behind.
+Remove: `sudo userdel -r dogan` removes the account, its sandbox and settings. Run `xhost -SI:localuser:dogan` if you granted screen access.

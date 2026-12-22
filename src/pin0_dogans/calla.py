@@ -1,5 +1,21 @@
 """Calla: real projects in the sandbox. Create, write, install, build, publish locally, stop."""
-import json, os, signal, subprocess, sys, urllib.request
+import ipaddress, json, os, signal, socket, struct, subprocess, sys, time, urllib.request
+
+def listen_addrs(port):
+    """Addresses with a LISTEN socket on this port, read from /proc/net/tcp and tcp6."""
+    out = set()
+    for fn, fam in (("/proc/net/tcp", 4), ("/proc/net/tcp6", 6)):
+        try: lines = open(fn).read().splitlines()[1:]
+        except OSError: continue
+        for l in lines:
+            p = l.split()
+            if len(p) < 4 or p[3] != "0A": continue
+            a, prt = p[1].split(":")
+            if int(prt, 16) != port: continue
+            raw = bytes.fromhex(a)
+            if fam == 4: out.add(socket.inet_ntop(socket.AF_INET, raw[::-1]))
+            else: out.add(str(ipaddress.IPv6Address(b"".join(raw[i:i + 4][::-1] for i in range(0, 16, 4)))))
+    return out
 from pathlib import Path
 from .sandbox import Refused
 
@@ -120,6 +136,11 @@ class Calla:
                                      "--allow", ",".join(self.conf["allow"])], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
                                     env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
         m.update({"pid": proc.pid, "port": port}); self._save_meta(name, m)
+        time.sleep(1.5)
+        wrong = [a for a in listen_addrs(port) if a != bind]
+        if wrong:
+            self.stop(name, ticket)
+            raise Refused("stopped: the app listened on %s, not %s" % (", ".join(wrong), bind))
         self.sb.log(ticket=ticket, action="publish", project=name, bind=bind, port=port, pid=proc.pid)
         return "live at http://%s:%s (pid %s)" % (bind, port, proc.pid)
 

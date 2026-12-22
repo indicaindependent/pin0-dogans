@@ -29,6 +29,9 @@ def open_console(sb, conf, language, project=None, script=None, ticket=None, whi
         raise Refused("no terminal emulator found on this machine")
     if not conf.get("display"):
         raise Refused("no screen configured (set display in config)")
+    from .cli import display_up
+    if not display_up(conf["display"]) and popen is subprocess.Popen:
+        raise Refused("no desktop answers on %s; Todash needs a running desktop session" % conf["display"])
     cwd = sb.project(project) if project else sb.root
     if script:
         script = sb.inside(script, cwd)

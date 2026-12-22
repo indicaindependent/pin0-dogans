@@ -86,12 +86,43 @@ class TestWeb(Base):
         st, r, _ = req("POST", "/api/confirm", {"id": t["id"]}); self.assertEqual(st, 200); self.assertIn("created", r["result"])
         st, d, _ = req("POST", "/api/draft", {"project": "demo", "prompt": "a heading"}); self.assertEqual(d["origin"], "model")
         self.assertNotIn("drafted", (self.sb.project("demo") / "index.html").read_text())   # draft wrote nothing
-        st, r, _ = req("POST", "/api/confirm", {"id": d["id"]}); self.assertIn("wrote 1", r["result"])
+        self.assertTrue(d["strong"])
+        st, r, _ = req("POST", "/api/confirm", {"id": d["id"]}); self.assertEqual(st, 403)   # model draft needs the passphrase
+        st, d, _ = req("POST", "/api/draft", {"project": "demo", "prompt": "a heading"})
+        st, r, _ = req("POST", "/api/confirm", {"id": d["id"], "p": "a long passphrase"}); self.assertIn("wrote 1", r["result"])
         st, t, _ = req("POST", "/api/propose", {"action": "delete", "args": {"project": "demo"}})
         st, r, _ = req("POST", "/api/confirm", {"id": t["id"], "p": "bad"}); self.assertEqual(st, 403); self.assertTrue(self.sb.project("demo").exists())
         st, t, _ = req("POST", "/api/propose", {"action": "delete", "args": {"project": "demo"}})
         st, r, _ = req("POST", "/api/confirm", {"id": t["id"], "p": "a long passphrase"}); self.assertEqual(r["result"], "deleted")
         s.shutdown(); m.shutdown()
+
+class TestRc2(Base):
+    def test_strong(self):
+        g = G.Gate()
+        self.assertTrue(g.propose("build", {"project": "x"}, "operator")["strong"])
+        self.assertTrue(g.propose("write_files", {"project": "x", "files": [{"path": "a.html", "content": "x"}]}, "model")["strong"])
+        self.assertTrue(g.propose("write_files", {"project": "x", "files": [{"path": "vite.config.js", "content": "x"}]}, "operator")["strong"])
+        self.assertTrue(g.propose("write_files", {"project": "x", "files": [{"path": "package.json", "content": "{}"}]}, "operator")["strong"])
+        t = g.propose("write_files", {"project": "x", "files": [{"path": "a.html", "content": "hi"}]}, "operator")
+        self.assertFalse(t["strong"]); self.assertEqual(t["files"][0]["bytes"], 2); self.assertEqual(len(t["files"][0]["sha256"]), 64)
+    def test_serve_refuses_lan_without_tls(self):
+        c = dict(self.conf, bind="192.0.2.10", tls_cert=None)
+        import unittest.mock as um
+        with um.patch.object(web, "unsafe_user", return_value=None):
+            with self.assertRaises(SystemExit): web.serve(c)
+    def test_symlink_refused(self):
+        import functools
+        from pin0_dogans import serve as S
+        root = Path(tempfile.mkdtemp(dir=T)); (root / "ok.txt").write_text("ok"); os.symlink("/etc/hostname", root / "leak.txt")
+        S.H.allow = ("127.0.0.1",); s = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(S.H, directory=str(root)))
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        def get(p):
+            c = http.client.HTTPConnection("127.0.0.1", s.server_port); c.request("GET", p); r = c.getresponse(); r.read(); return r.status
+        self.assertEqual(get("/ok.txt"), 200); self.assertEqual(get("/leak.txt"), 404); s.shutdown()
+    def test_listen_addrs(self):
+        from pin0_dogans.calla import listen_addrs
+        s = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        self.assertIn("127.0.0.1", listen_addrs(s.server_port)); s.server_close()
 
 if __name__ == "__main__":
     unittest.main()

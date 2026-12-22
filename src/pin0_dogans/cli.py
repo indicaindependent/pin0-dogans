@@ -5,6 +5,17 @@ from .calla import TEMPLATES
 from .core import execute
 from .sandbox import Refused, Sandbox
 
+def display_up(disp):
+    """True only if an X server answers on that display (socket present and xset q succeeds when available)."""
+    import subprocess
+    if not disp or not disp.startswith(":"): return False
+    n = disp[1:].split(".")[0]
+    if not os.path.exists("/tmp/.X11-unix/X%s" % n): return False
+    if shutil.which("xset"):
+        try: return subprocess.run(["xset", "q"], env={"DISPLAY": disp, "PATH": "/usr/bin:/bin"}, capture_output=True, timeout=3).returncode == 0
+        except Exception: return False
+    return True
+
 def confirm(what, assume=False):
     if assume: return True
     return input("%s\nType yes to run it: " % what).strip().lower() == "yes"
@@ -32,9 +43,10 @@ def main(argv=None):
         term, _ = todash.find_terminal()
         checks = [("python >= 3.10", sys.version_info >= (3, 10)), ("sandbox " + str(sb.root), os.access(sb.root, os.W_OK)),
                   ("passphrase set", (config.CONF_DIR / "passphrase").exists()), ("Node.js in sandbox", (sb.node_bin() / "node").exists()),
-                  ("terminal for Todash: %s" % (term or "none"), bool(term)), ("screen (display) %s" % conf.get("display"), bool(conf.get("display"))),
+                  ("terminal for Todash: %s" % (term or "none"), bool(term)), ("screen %s answers" % conf.get("display"), display_up(conf.get("display"))),
+                  ("dedicated user (not root, no SSH keys)", web.unsafe_user() is None),
                   ("page bound to loopback or allow-listed", conf["bind"] == "127.0.0.1" or bool(conf["allow"])),
-                  ("running as root (should be NO)", os.geteuid() != 0)]
+                  ("not running as root", os.geteuid() != 0)]
         for name, ok in checks: print(("OK   " if ok else "WARN ") + name)
         return 0
     if o.cmd == "list":
@@ -43,6 +55,8 @@ def main(argv=None):
         return 0
     action = {"node-install": "node_install"}.get(o.cmd, o.cmd)
     args = {k: v for k, v in vars(o).items() if k in ("project", "template", "language", "script") and v}
+    why = web.unsafe_user()
+    if why: print(why); return 2
     if not confirm("dogan will run: %s %s" % (action, args)): print("Nothing ran."); return 1
     try:
         print(execute({"id": "cli", "action": action, "args": args}, sb, conf)); return 0
