@@ -43,6 +43,7 @@ MAX_FILE = 512 * 1024
 class Calla:
     def __init__(self, sb, conf):
         self.sb, self.conf = sb, conf
+        sb.run_as, sb.runner = conf.get("run_as"), conf.get("runner")   # F1
 
     def list(self):
         out = []
@@ -114,9 +115,17 @@ class Calla:
             return None
         try:
             os.kill(pid, 0)
-            return "%s:%s" % (self.conf["publish_bind"], self._meta(name).get("port"))
+        except PermissionError:
+            pass   # alive, owned by the build account (F1)
         except OSError:
             return None
+        return "%s:%s" % (self.conf["publish_bind"], self._meta(name).get("port"))
+
+    def _as_run(self, args):
+        r = subprocess.run(["sudo", "-n", "-u", self.conf["run_as"], self.conf["runner"]] + args, capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, stdin=subprocess.DEVNULL, timeout=30)
+        if r.returncode != 0: raise Refused("runner refused: %s" % r.stderr.strip()[-200:])
+        return r.stdout.strip()
 
     def publish(self, name, ticket=None):
         if self._live(name):
@@ -125,8 +134,19 @@ class Calla:
         m = self._meta(name)
         port = m.get("port") or self._port(name)
         bind = self.conf["publish_bind"]
-        log = open(self.sb.root / "logs" / ("site-%s.log" % name), "a")
-        if m.get("template") == "express":
+        if self.conf.get("run_as"):   # F1: published apps run as the build account
+            lp = str(self.sb.root / "run-logs" / ("site-%s.log" % name))
+            if m.get("template") == "express":
+                pid = int(self._as_run(["spawn", lp, str(p), "--env", "HOST=" + bind, "--env", "PORT=%d" % port, "--", str(self.sb.node_bin() / "node"), "server.js"]))
+            else:
+                root = p / "dist" if (p / "dist").is_dir() else p
+                pid = int(self._as_run(["serve", lp, str(root), bind, str(port), ",".join(self.conf["allow"])]))
+            class _P: pass
+            proc = _P(); proc.pid = pid
+        log = None if self.conf.get("run_as") else open(self.sb.root / "logs" / ("site-%s.log" % name), "a")
+        if self.conf.get("run_as"):
+            pass
+        elif m.get("template") == "express":
             node = str(self.sb.node_bin() / "node")
             env = self.sb.env(); env.update({"HOST": bind, "PORT": str(port)})
             proc = subprocess.Popen([node, "server.js"], cwd=p, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -160,7 +180,10 @@ class Calla:
     def _stop(self, name, ticket=None):
         m = self._meta(name)
         pid = m.pop("pid", None)
-        if pid:
+        if pid and self.conf.get("run_as"):
+            try: self._as_run(["kill", str(pid)])
+            except Refused: pass
+        elif pid:
             try: os.killpg(pid, signal.SIGTERM)
             except OSError: pass
         self._save_meta(name, m)
