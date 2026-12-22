@@ -27,6 +27,8 @@ class Sandbox:
             raise Refused("path leaves the sandbox: %s" % path)
         return p
 
+    run_as = None; runner = None   # set from config by Calla (F1)
+
     def node_bin(self):
         return self.root / "toolchain" / "node" / "bin"
 
@@ -52,7 +54,13 @@ class Sandbox:
         env = self.env()
         env.update(extra_env or {})
         t0 = time.time()
-        p = subprocess.run([exe] + list(argv[1:]), cwd=cwd, env=env, capture_output=True, text=True,
+        if self.run_as:   # F1: build code never runs as the account that can read the handoff key
+            cmd = ["sudo", "-n", "-u", self.run_as, self.runner, "exec", str(cwd)]
+            for k, v in (extra_env or {}).items(): cmd += ["--env", "%s=%s" % (k, v)]
+            cmd += ["--", exe] + list(argv[1:]); env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+        else:
+            cmd = [exe] + list(argv[1:])
+        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
                            timeout=self.timeout, stdin=subprocess.DEVNULL)
         self.log(ticket=ticket, argv=argv, cwd=str(cwd.relative_to(self.root)), rc=p.returncode,
                  secs=round(time.time() - t0, 1))

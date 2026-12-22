@@ -4,6 +4,20 @@ from pathlib import Path
 
 DIST = "https://nodejs.org/dist/"
 
+def safe_extract(tarpath, dest):
+    """Extract with tarfile's "data" filter only. It refuses absolute paths and any member or link that would land
+    outside dest, so relative links inside the tree (Node ships bin/npm -> ../lib/...) are fine. No filter, no extract."""
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError("this Python lacks safe tar extraction; use 3.10.12+, 3.11.4+ or 3.12+")
+    with tarfile.open(tarpath) as t:
+        for m in t.getmembers():
+            if m.name.startswith("/") or ".." in Path(m.name).parts:
+                raise RuntimeError("unsafe path in tarball")
+        try:
+            t.extractall(dest, filter="data")
+        except tarfile.FilterError as e:
+            raise RuntimeError("unsafe link in tarball: %s" % e)
+
 def _arch():
     m = platform.machine().lower()
     return {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(m)
@@ -35,14 +49,10 @@ def install(sandbox, version=None, opener=urllib.request.urlopen):
     dest = tc / "node"
     if dest.exists():
         shutil.rmtree(dest)
-    if not hasattr(tarfile, "data_filter"):
-        tmp.unlink()
-        raise RuntimeError("this Python lacks safe tar extraction; use 3.10.12+, 3.11.4+ or 3.12+")
-    with tarfile.open(tmp) as t:
-        for m in t.getmembers():
-            if m.name.startswith("/") or ".." in Path(m.name).parts or ".." in Path(m.linkname or "").parts:
-                raise RuntimeError("unsafe path in tarball")
-        t.extractall(tc, filter="data")
+    try:
+        safe_extract(tmp, tc)
+    except RuntimeError:
+        tmp.unlink(); raise
     (tc / name[:-7]).rename(dest)
     tmp.unlink()
     sandbox.log(action="node_install", version=version, sha256=got)

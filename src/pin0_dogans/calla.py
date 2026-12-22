@@ -1,5 +1,5 @@
 """Calla: real projects in the sandbox. Create, write, install, build, publish locally, stop."""
-import ipaddress, json, os, signal, socket, struct, subprocess, sys, time, urllib.request
+import ipaddress, json, re, os, signal, socket, struct, subprocess, sys, time, urllib.request
 
 def listen_addrs(port):
     """Addresses with a LISTEN socket on this port, read from /proc/net/tcp and tcp6."""
@@ -40,9 +40,12 @@ TEMPLATES = {
 }
 MAX_FILE = 512 * 1024
 
+ROUTE_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")   # what the front door accepts; other names are skipped, never break all routes
+
 class Calla:
     def __init__(self, sb, conf):
         self.sb, self.conf = sb, conf
+        sb.run_as, sb.runner = conf.get("run_as"), conf.get("runner")   # F1
 
     def list(self):
         out = []
@@ -52,12 +55,34 @@ class Calla:
                 out.append({"name": p.name, "template": meta.get("template"), "published": self._live(p.name)})
         return out
 
+    def _get(self, path):
+        """Read a project file; with run_as set, through the runner AS the build account (it can't read the key).
+        Returns None when the file is missing."""
+        if self.conf.get("run_as"):
+            r = subprocess.run(["sudo", "-n", "-u", self.conf["run_as"], self.conf["runner"], "read", str(path)], capture_output=True,
+                               env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, timeout=30)
+            if r.returncode == 3: return None
+            if r.returncode != 0: raise Refused("runner refused read: %s" % r.stderr.decode("utf-8", "replace").strip()[-200:])
+            return r.stdout.decode("utf-8", "replace")
+        return path.read_text() if path.exists() else None
+
     def _meta(self, name):
-        f = self.sb.project(name) / ".calla.json"
-        return json.loads(f.read_text()) if f.exists() else {}
+        t = self._get(self.sb.project(name) / ".calla.json")
+        return json.loads(t) if t else {}
+
+    def _put(self, path, text):
+        """F1b: with run_as set, every write into projects/ goes through the runner AS the build account, so a symlink
+        swapped in by build code can never redirect a write into this account's own files."""
+        if self.conf.get("run_as"):
+            r = subprocess.run(["sudo", "-n", "-u", self.conf["run_as"], self.conf["runner"], "write", str(path)], input=text.encode(),
+                               capture_output=True, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, timeout=60)
+            if r.returncode != 0: raise Refused("runner refused write: %s" % r.stderr.decode("utf-8", "replace").strip()[-200:])
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
 
     def _save_meta(self, name, m):
-        (self.sb.project(name) / ".calla.json").write_text(json.dumps(m))
+        self._put(self.sb.project(name) / ".calla.json", json.dumps(m))
 
     def new(self, name, template):
         if template not in TEMPLATES:
@@ -65,9 +90,8 @@ class Calla:
         p = self.sb.project(name)
         if p.exists():
             raise Refused("project exists: %s" % name)
-        p.mkdir(parents=True)
         for rel, txt in TEMPLATES[template].items():
-            (p / rel).write_text(txt)
+            self._put(p / rel, txt)
         self._save_meta(name, {"template": template})
         self.sb.log(action="new", project=name, template=template)
         return "created %s from %s" % (name, template)
@@ -82,8 +106,7 @@ class Calla:
             if len(txt.encode()) > MAX_FILE or rel.startswith(".calla") or "node_modules" in Path(rel).parts:
                 raise Refused("refused file: %s" % rel)
             dest = self.sb.inside(rel, p)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(txt)
+            self._put(dest, txt)
             done.append(rel)
         self.sb.log(action="write_files", project=name, files=done)
         return "wrote %d file(s): %s" % (len(done), ", ".join(done))
@@ -96,7 +119,8 @@ class Calla:
 
     def build(self, name, ticket=None):
         p = self.sb.project(name)
-        if (p / "package.json").exists() and "build" in json.loads((p / "package.json").read_text()).get("scripts", {}):
+        pj = self._get(p / "package.json")
+        if pj and "build" in json.loads(pj).get("scripts", {}):
             return self.sb.run(["npm", "run", "build"], p, ticket)
         return 0, "nothing to build (static site)"
 
@@ -114,19 +138,53 @@ class Calla:
             return None
         try:
             os.kill(pid, 0)
-            return "%s:%s" % (self.conf["publish_bind"], self._meta(name).get("port"))
+        except PermissionError:
+            pass   # alive, owned by the build account (F1)
         except OSError:
             return None
+        return "%s:%s" % (self.conf["publish_bind"], self._meta(name).get("port"))
+
+    def _as_run(self, args):
+        r = subprocess.run(["sudo", "-n", "-u", self.conf["run_as"], self.conf["runner"]] + args, capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, stdin=subprocess.DEVNULL, timeout=30)
+        if r.returncode != 0: raise Refused("runner refused: %s" % r.stderr.strip()[-200:])
+        return r.stdout.strip()
+
+    def frontdoor_lines(self, name):
+        """With Pin 0's front door installed, the app's address and the one hosts line the user's PC needs.
+        Reads only the public values (bind address) from the front door's config; empty when there is none."""
+        if not self.conf.get("routes_file"):
+            return ""
+        try:
+            with open(self.conf.get("frontdoor_conf") or "/etc/pin0/frontdoor.json") as f:
+                bind = json.load(f).get("bind", "")
+        except (OSError, ValueError):
+            return ""
+        if not re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}", bind or "") or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?", name):
+            return ""
+        host = "%s.apps.home.arpa" % name
+        return "\nOpen: https://%s\nHosts line: %s  %s" % (host, bind, host)
 
     def publish(self, name, ticket=None):
         if self._live(name):
-            return "already live at " + self._live(name)
+            return "already live at " + self._live(name) + self.frontdoor_lines(name)
         p = self.sb.project(name)
         m = self._meta(name)
         port = m.get("port") or self._port(name)
         bind = self.conf["publish_bind"]
-        log = open(self.sb.root / "logs" / ("site-%s.log" % name), "a")
-        if m.get("template") == "express":
+        if self.conf.get("run_as"):   # F1: published apps run as the build account
+            lp = str(self.sb.root / "run-logs" / ("site-%s.log" % name))
+            if m.get("template") == "express":
+                pid = int(self._as_run(["spawn", lp, str(p), "--env", "HOST=" + bind, "--env", "PORT=%d" % port, "--", str(self.sb.node_bin() / "node"), "server.js"]))
+            else:
+                root = p / "dist" if (p / "dist").is_dir() else p
+                pid = int(self._as_run(["serve", lp, str(root), bind, str(port), ",".join(self.conf["allow"])]))
+            class _P: pass
+            proc = _P(); proc.pid = pid
+        log = None if self.conf.get("run_as") else open(self.sb.root / "logs" / ("site-%s.log" % name), "a")
+        if self.conf.get("run_as"):
+            pass
+        elif m.get("template") == "express":
             node = str(self.sb.node_bin() / "node")
             env = self.sb.env(); env.update({"HOST": bind, "PORT": str(port)})
             proc = subprocess.Popen([node, "server.js"], cwd=p, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -135,19 +193,35 @@ class Calla:
             proc = subprocess.Popen([sys.executable, "-m", "pin0_dogans.serve", "--root", str(root), "--bind", bind, "--port", str(port),
                                      "--allow", ",".join(self.conf["allow"])], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
                                     env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])})
-        m.update({"pid": proc.pid, "port": port}); self._save_meta(name, m)
+        m.update({"pid": proc.pid, "port": port}); self._save_meta(name, m); self._write_routes()
         time.sleep(1.5)
         wrong = [a for a in listen_addrs(port) if a != bind]
         if wrong:
             self.stop(name, ticket)
             raise Refused("stopped: the app listened on %s, not %s" % (", ".join(wrong), bind))
         self.sb.log(ticket=ticket, action="publish", project=name, bind=bind, port=port, pid=proc.pid)
-        return "live at http://%s:%s (pid %s)" % (bind, port, proc.pid)
+        return "live at http://%s:%s (pid %s)" % (bind, port, proc.pid) + self.frontdoor_lines(name)
+
+    def _write_routes(self):
+        """Front door: {name: port} for every live app, written atomically. A root unit validates it; dogan never runs Caddy."""
+        f = self.conf.get("routes_file")
+        if not f: return
+        pr = self.sb.root / "projects"
+        live = {q.name: self._meta(q.name).get("port") for q in sorted(pr.iterdir()) if q.is_dir() and ROUTE_NAME.fullmatch(q.name) and self._live(q.name)} if pr.exists() else {}
+        tmp = f + ".tmp"
+        with open(tmp, "w") as fh: json.dump(live, fh)
+        os.chmod(tmp, 0o644); os.replace(tmp, f)
 
     def stop(self, name, ticket=None):
+        r = self._stop(name, ticket); self._write_routes(); return r
+
+    def _stop(self, name, ticket=None):
         m = self._meta(name)
         pid = m.pop("pid", None)
-        if pid:
+        if pid and self.conf.get("run_as"):
+            try: self._as_run(["kill", str(pid)])
+            except Refused: pass
+        elif pid:
             try: os.killpg(pid, signal.SIGTERM)
             except OSError: pass
         self._save_meta(name, m)

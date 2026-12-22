@@ -113,5 +113,136 @@ class TestRc2(Base):
         s = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
         self.assertIn("127.0.0.1", listen_addrs(s.server_port)); s.server_close()
 
+class TestV020(Base):
+    def _tar(self, members):
+        import tarfile, io
+        p = Path(tempfile.mkdtemp(dir=T)) / "t.tar.gz"
+        with tarfile.open(p, "w:gz") as tf:
+            for name, kind, target in members:
+                ti = tarfile.TarInfo(name)
+                if kind == "file": ti.size = 1; tf.addfile(ti, io.BytesIO(b"x"))
+                else: ti.type = tarfile.SYMTYPE; ti.linkname = target; tf.addfile(ti)
+        return p
+    def test_inside_link_ok(self):
+        from pin0_dogans.toolchain import safe_extract
+        d = Path(tempfile.mkdtemp(dir=T))
+        safe_extract(self._tar([("n/lib/npm-cli.js", "file", ""), ("n/bin/npm", "link", "../lib/npm-cli.js")]), d)
+        self.assertTrue((d / "n/bin/npm").is_symlink())
+    def test_escaping_link_refused(self):
+        from pin0_dogans.toolchain import safe_extract
+        with self.assertRaises(RuntimeError): safe_extract(self._tar([("n/bin/x", "link", "../../../etc/passwd")]), Path(tempfile.mkdtemp(dir=T)))
+        with self.assertRaises(RuntimeError): safe_extract(self._tar([("n/bin/y", "link", "/etc/passwd")]), Path(tempfile.mkdtemp(dir=T)))
+    def test_no_filter_refused(self):
+        import tarfile
+        from pin0_dogans import toolchain
+        p = self._tar([("n/a", "file", "")]); saved = tarfile.data_filter
+        try:
+            del tarfile.data_filter
+            with self.assertRaises(RuntimeError): toolchain.safe_extract(p, Path(tempfile.mkdtemp(dir=T)))
+        finally:
+            tarfile.data_filter = saved
+    def test_handoff(self):
+        import hashlib, hmac
+        kf = Path(T) / "hk"; kf.write_bytes(b"k" * 32)
+        conf = dict(self.conf, handoff_key=str(kf))
+        s = ThreadingHTTPServer(("127.0.0.1", 0), web.make_handler(conf, self.sb, G.Gate())); threading.Thread(target=s.serve_forever, daemon=True).start()
+        NONCE = "0" * 32
+        def sign(method, path, body, ts, key=b"k" * 32, nonce=NONCE):
+            return hmac.new(key, ("%s\n%s\n%s\n%s\n%s" % (ts, nonce, method, path, hashlib.sha256(body).hexdigest())).encode(), hashlib.sha256).hexdigest()
+        def call(path, body=b"", method="POST", ts=None, sig=None, key=b"k" * 32):
+            ts = str(int(time.time()) if ts is None else ts)
+            nonce = NONCE if sig else os.urandom(16).hex()
+            sg = sig or sign(method, path, body, ts, key, nonce)
+            c = http.client.HTTPConnection("127.0.0.1", s.server_port)
+            c.request(method, path, body=body if method == "POST" else None, headers={"X-Pin0-Ts": ts, "X-Pin0-Nonce": nonce, "X-Pin0-Sig": sg, "Content-Type": "application/json"})
+            r = c.getresponse(); return r.status, r.read()
+        self.assertEqual(call("/api/me", method="GET")[0], 200)
+        self.assertEqual(call("/api/me", method="GET", key=b"x" * 32)[0], 401)
+        self.assertEqual(call("/api/me", method="GET", ts=int(time.time()) - 120)[0], 401)
+        b = json.dumps({"action": "new", "args": {"name": "hy", "template": "static"}}).encode(); ts = str(int(time.time()))
+        sg = sign("POST", "/api/propose", b, ts)
+        self.assertEqual(call("/api/propose", b, ts=ts, sig=sg)[0], 200)
+        self.assertIn(call("/api/propose", b, ts=ts, sig=sg)[0], (401, 403))   # replay: treated as unsigned, refused
+        st, raw = call("/api/propose", json.dumps({"action": "build", "args": {"project": "hy"}}).encode()); tid = json.loads(raw)["id"]
+        self.assertEqual(call("/api/confirm", json.dumps({"id": tid}).encode())[0], 403)
+        c = http.client.HTTPConnection("127.0.0.1", s.server_port); c.request("POST", "/api/propose", body=b, headers={"Content-Type": "application/json"})
+        self.assertEqual(c.getresponse().status, 403)
+        s.shutdown()
+    def test_routes_file(self):
+        rf = Path(T) / "routes.json"; c = Calla(self.sb, dict(self.conf, routes_file=str(rf)))
+        c._write_routes(); self.assertEqual(json.loads(rf.read_text()), {})
+
+class TestRunAs(Base):
+    def test_run_as_wraps_commands(self):
+        import unittest.mock as um
+        from pin0_dogans import sandbox as S
+        sb = self.sb; sb.run_as = "dogan-run"; sb.runner = "/usr/local/libexec/pin0-run"
+        nb = sb.node_bin(); nb.mkdir(parents=True, exist_ok=True); (nb / "npm").write_text(""); (nb / "npm").chmod(0o755)
+        pr = sb.root / "projects" / "rx"; pr.mkdir(parents=True, exist_ok=True)
+        with um.patch.object(S.subprocess, "run") as r:
+            r.return_value = um.Mock(returncode=0, stdout="", stderr="")
+            sb.run(["npm", "run", "build"], pr, extra_env={"NODE_ENV": "production"})
+            cmd = r.call_args[0][0]; env = r.call_args[1]["env"]
+        sb.run_as = None
+        self.assertEqual(cmd[:5], ["sudo", "-n", "-u", "dogan-run", "/usr/local/libexec/pin0-run"])
+        self.assertIn("NODE_ENV=production", cmd); self.assertEqual(cmd[cmd.index("--") + 1], str(nb / "npm"))
+        self.assertNotIn("HOME", env)
+    def test_live_counts_other_account(self):
+        import unittest.mock as um
+        c = Calla(self.sb, self.conf); (self.sb.root / "projects" / "lv").mkdir(parents=True, exist_ok=True); c._save_meta("lv", {"pid": 4242, "port": 8500})
+        with um.patch("os.kill", side_effect=PermissionError): self.assertTrue(c._live("lv"))
+        with um.patch("os.kill", side_effect=ProcessLookupError): self.assertIsNone(c._live("lv"))
+
+class TestF1b(Base):
+    def test_writes_go_through_runner(self):
+        import unittest.mock as um
+        from pin0_dogans import calla as CM
+        c = Calla(self.sb, dict(self.conf, run_as="dogan-run", runner="/usr/local/libexec/pin0-run"))
+        calls = []
+        def fake(cmd, **kw):
+            calls.append((cmd, kw.get("input"))); return um.Mock(returncode=0, stdout=b"", stderr=b"")
+        real_wt = Path.write_text
+        def guard(self_, *a, **k):
+            raise AssertionError("Calla wrote into the shared tree itself: %s" % self_)
+        with um.patch.object(CM.subprocess, "run", side_effect=fake), um.patch.object(Path, "write_text", guard):
+            c.new("fx", "static")
+            (self.sb.project("fx")).mkdir(parents=True, exist_ok=True)
+            c.write_files("fx", [{"path": "src/a.js", "content": "x"}])
+        writes = [cmd for cmd, _ in calls if cmd[5:6] == ["write"]]
+        self.assertTrue(writes and all(cmd[:6] == ["sudo", "-n", "-u", "dogan-run", "/usr/local/libexec/pin0-run", "write"] for cmd in writes))
+        self.assertTrue(any(cmd[6].endswith("src/a.js") for cmd in writes))
+
+class TestP1(Base):
+    def test_frontdoor_lines(self):
+        fd = Path(T) / "frontdoor.json"; fd.write_text('{"bind": "192.0.2.10", "allow": "192.0.2.20"}')
+        c = Calla(self.sb, dict(self.conf, routes_file=str(Path(T) / "r.json"), frontdoor_conf=str(fd)))
+        self.assertEqual(c.frontdoor_lines("pong"), "\nOpen: https://pong.apps.home.arpa\nHosts line: 192.0.2.10  pong.apps.home.arpa")
+        self.assertEqual(c.frontdoor_lines("Bad_Name"), "")
+        self.assertEqual(Calla(self.sb, self.conf).frontdoor_lines("pong"), "")   # no front door, no lines
+        fd.write_text('{"bind": "not an address"}'); self.assertEqual(c.frontdoor_lines("pong"), "")
+    def test_routes_skip_names_the_front_door_refuses(self):
+        import unittest.mock as um
+        rf = Path(T) / "r2.json"; c = Calla(self.sb, dict(self.conf, routes_file=str(rf)))
+        for n in ("good", "bad-"): (self.sb.root / "projects" / n).mkdir(parents=True, exist_ok=True); c._save_meta(n, {"pid": 1, "port": 8500 if n == "good" else 8501})
+        with um.patch.object(Calla, "_live", return_value="x"): c._write_routes()
+        self.assertEqual(json.loads(rf.read_text()), {"good": 8500})
+    def test_copy_button_in_page(self):
+        self.assertIn("Copy hosts line", web.JS if isinstance(web.JS, str) else web.JS.decode())
+
+class TestReadOp(Base):
+    def test_reads_go_through_runner(self):
+        import unittest.mock as um
+        from pin0_dogans import calla as CM
+        c = Calla(self.sb, dict(self.conf, run_as="dogan-run", runner="/usr/local/libexec/pin0-run"))
+        def fake(cmd, **kw):
+            if cmd[5] == "read": return um.Mock(returncode=0, stdout=b'{"template": "static"}', stderr=b"")
+            return um.Mock(returncode=0, stdout=b"", stderr=b"")
+        def guard(self_, *a, **k): raise AssertionError("Calla read the shared tree itself: %s" % self_)
+        with um.patch.object(CM.subprocess, "run", side_effect=fake) as r, um.patch.object(Path, "read_text", guard):
+            self.assertEqual(c._meta("any"), {"template": "static"})
+            self.assertEqual(r.call_args[0][0][:6], ["sudo", "-n", "-u", "dogan-run", "/usr/local/libexec/pin0-run", "read"])
+        with um.patch.object(CM.subprocess, "run", return_value=um.Mock(returncode=3, stdout=b"", stderr=b"")):
+            self.assertEqual(c._meta("missing"), {})
+
 if __name__ == "__main__":
     unittest.main()

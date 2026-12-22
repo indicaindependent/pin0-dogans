@@ -1,5 +1,7 @@
 # Pin 0 Dogans
 
+> Dogans now also ships inside [Pin 0](https://github.com/indicaindependent/pin0) 1.3.0 as its **Build an app** panel, with one sign-in. This repository stays the standalone package.
+
 Add-ons for [Pin 0](https://github.com/indicaindependent/pin0), the private local assistant. A **Dogan** is an add-on you install on the same machine. This package ships one:
 
 - **Calla** builds real web apps on your machine and publishes them locally. It puts Node.js and npm in its own folder (the official tarball, checked against the official SHA-256 list), creates projects from templates (a static site, a Vite app, an Express API), installs, builds and serves them on a port only your allow-listed computers can reach. It can also ask Pin 0's local model to draft the files.
