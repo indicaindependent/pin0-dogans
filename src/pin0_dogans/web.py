@@ -13,7 +13,6 @@ HTML = b'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name
 <div id="app" hidden>
 <section class="card"><h2>Projects</h2><div id="projects"></div><form id="nf" class="row"><label for="nn" class="sr">New project name</label><input id="nn" placeholder="new-project-name" pattern="[a-z0-9][a-z0-9-]{0,39}" required><label for="nt" class="sr">Template</label><select id="nt"></select><button>Create</button></form><p class="small" id="node"></p></section>
 <section class="card"><h2>Draft with Pin 0</h2><form id="df"><label for="dp">Project</label><select id="dp"></select><label for="dq">What should it do?</label><textarea id="dq" rows="4" required></textarea><button>Draft files</button></form><p class="small">The model only proposes files. You read them below and confirm before anything is written.</p></section>
-<section class="card"><h2>Todash</h2><div class="row"><button type="button" data-lang="python">Python console</button><button type="button" data-lang="node">Node console</button></div><p class="small">Opens a console window on this machine's screen, inside the sandbox folder.</p></section>
 <section class="card"><h2>Waiting for you</h2><div id="tickets"></div></section>
 <section class="card"><h2>Result</h2><pre id="out" aria-live="polite"></pre></section>
 <button id="out-btn" type="button" class="ghost">Sign out</button></div>
@@ -46,7 +45,6 @@ async function confirmT(t){let p=null;if(t.strong){p=prompt('Passphrase to confi
 $('lf').onsubmit=async e=>{e.preventDefault();const r=await api('/api/login',{p:$('p').value});$('p').value='';if(r.s===200){$('lm').textContent='';show(true)}else $('lm').textContent=r.s===429?'Too many tries. Wait ten minutes.':'Sign in failed.'};
 $('nf').onsubmit=e=>{e.preventDefault();propose('new',{project:$('nn').value,template:$('nt').value});$('nn').value=''};
 $('df').onsubmit=async e=>{e.preventDefault();$('out').textContent='Asking the model...';const r=await api('/api/draft',{project:$('dp').value,prompt:$('dq').value});$('out').textContent=r.j.error||'Draft ready below. Read it before you confirm.';refresh()};
-for(const b of document.querySelectorAll('[data-lang]'))b.onclick=()=>propose('todash',{language:b.dataset.lang});
 $('out-btn').onclick=async()=>{await api('/api/logout',{});location.reload()};api('/api/me').then(r=>show(r.s===200));'''
 
 def make_handler(conf, sb, gate):

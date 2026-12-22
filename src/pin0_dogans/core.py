@@ -1,5 +1,5 @@
 """One place that turns a confirmed ticket into an action. Used by the page and the command line."""
-from . import toolchain, todash
+from . import toolchain
 from .calla import Calla
 from .sandbox import Refused
 
@@ -20,8 +20,6 @@ def execute(t, sb, conf, calla=None):
         return calla.publish(g["project"], tid)
     if a == "stop":
         return calla.stop(g["project"], tid)
-    if a == "todash":
-        return todash.open_console(sb, conf, g.get("language", "python"), g.get("project"), g.get("script"), tid)
     if a == "delete":
         calla.stop(g["project"], tid); sb.remove_project(g["project"]); sb.log(ticket=tid, action="delete", project=g["project"]); return "deleted"
     raise Refused("unknown action")

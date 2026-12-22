@@ -7,7 +7,6 @@ DEFAULTS = {
     "bind": "127.0.0.1", "port": 8481, "allow": ["127.0.0.1"],
     "tls_cert": None, "tls_key": None,
     "model_url": "http://127.0.0.1:8080/v1/chat/completions",
-    "display": ":0", "xauthority": None,
     "publish_bind": "127.0.0.1", "publish_ports": [8490, 8499],
     "ticket_ttl_s": 600, "cmd_timeout_s": 900,
 }

@@ -2,7 +2,7 @@ import http.client, json, os, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 T = tempfile.mkdtemp(); os.environ["DOGANS_CONF"] = os.path.join(T, "conf")
-from pin0_dogans import config, gate as G, todash, web
+from pin0_dogans import config, gate as G, web
 from pin0_dogans.calla import Calla
 from pin0_dogans.sandbox import Refused, Sandbox
 
@@ -42,17 +42,6 @@ class TestGate(Base):
         with self.assertRaises(Refused): g.take(t2["id"])
     def test_pass(self):
         h = G.hash_pass("correct horse battery"); self.assertTrue(G.check_pass("correct horse battery", h)); self.assertFalse(G.check_pass("nope", h))
-
-class TestTodash(Base):
-    def test_open(self):
-        calls = []
-        msg = todash.open_console(self.sb, self.conf, "python", which=lambda n: "/usr/bin/xterm" if n == "xterm" else None, popen=lambda a, **k: calls.append((a, k)))
-        self.assertIn("python", msg); argv, kw = calls[0]
-        self.assertEqual(argv[:2], ["/usr/bin/xterm", "-e"]); self.assertEqual(kw["env"]["DISPLAY"], ":0"); self.assertTrue(argv[2].endswith("venv/bin/python"))
-    def test_no_terminal(self):
-        with self.assertRaises(Refused): todash.open_console(self.sb, self.conf, "python", which=lambda n: None, popen=None)
-    def test_node_needs_install(self):
-        with self.assertRaises(Refused): todash.command(self.sb, "node")
 
 class FakeModel(BaseHTTPRequestHandler):
     def log_message(self, *a): pass

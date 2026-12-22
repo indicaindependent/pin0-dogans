@@ -1,34 +1,22 @@
 """dogan: the command line. Every action asks you to type yes first."""
 import argparse, getpass, os, shutil, sys, urllib.request
-from . import __version__, config, gate as G, todash, web
+from . import __version__, config, gate as G, web
 from .calla import TEMPLATES
 from .core import execute
 from .sandbox import Refused, Sandbox
-
-def display_up(disp):
-    """True only if an X server answers on that display (socket present and xset q succeeds when available)."""
-    import subprocess
-    if not disp or not disp.startswith(":"): return False
-    n = disp[1:].split(".")[0]
-    if not os.path.exists("/tmp/.X11-unix/X%s" % n): return False
-    if shutil.which("xset"):
-        try: return subprocess.run(["xset", "q"], env={"DISPLAY": disp, "PATH": "/usr/bin:/bin"}, capture_output=True, timeout=3).returncode == 0
-        except Exception: return False
-    return True
 
 def confirm(what, assume=False):
     if assume: return True
     return input("%s\nType yes to run it: " % what).strip().lower() == "yes"
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="dogan", description="Pin 0 Dogans: Calla (build) and Todash (console).")
+    ap = argparse.ArgumentParser(prog="dogan", description="Pin 0 Dogans: Calla builds and publishes web apps on this machine.")
     ap.add_argument("--version", action="version", version=__version__)
     sp = ap.add_subparsers(dest="cmd", required=True)
     sp.add_parser("setpass").add_argument("--stdin", action="store_true", help="read one line from standard input (for scripted installs)"); sp.add_parser("serve"); sp.add_parser("doctor"); sp.add_parser("list"); sp.add_parser("node-install")
     for c in ("install", "build", "publish", "stop", "delete"):
         sp.add_parser(c).add_argument("project")
     n = sp.add_parser("new"); n.add_argument("project"); n.add_argument("template", choices=sorted(TEMPLATES))
-    t = sp.add_parser("todash"); t.add_argument("language", choices=["python", "node"]); t.add_argument("--project"); t.add_argument("--script")
     o = ap.parse_args(argv)
     conf = config.load()
     if o.cmd == "setpass":
@@ -43,10 +31,8 @@ def main(argv=None):
         web.serve(conf); return 0
     sb = Sandbox(conf["sandbox"], conf["cmd_timeout_s"])
     if o.cmd == "doctor":
-        term, _ = todash.find_terminal()
         checks = [("python >= 3.10", sys.version_info >= (3, 10)), ("sandbox " + str(sb.root), os.access(sb.root, os.W_OK)),
                   ("passphrase set", (config.CONF_DIR / "passphrase").exists()), ("Node.js in sandbox", (sb.node_bin() / "node").exists()),
-                  ("terminal for Todash: %s" % (term or "none"), bool(term)), ("screen %s answers" % conf.get("display"), display_up(conf.get("display"))),
                   ("dedicated user (not root, no SSH keys)", web.unsafe_user() is None),
                   ("page bound to loopback or allow-listed", conf["bind"] == "127.0.0.1" or bool(conf["allow"])),
                   ("not running as root", os.geteuid() != 0)]

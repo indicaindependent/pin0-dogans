@@ -16,7 +16,6 @@ Everything you confirm runs with this account's rights, which is why it must own
   "bind": "127.0.0.1", "port": 8481, "allow": ["127.0.0.1"],
   "tls_cert": "/path/to/pin0/web/tls/cert.pem", "tls_key": "/path/to/pin0/web/tls/key.pem",
   "model_url": "http://127.0.0.1:<PIN0_VOICE_PORT>/v1/chat/completions",
-  "display": ":0",
   "publish_bind": "127.0.0.1", "publish_ports": [8490, 8499]
 }
 ```
@@ -24,6 +23,5 @@ To use the page from another computer on your network, set `bind` to the machine
 4. `dogan node-install` (or the button on the page) puts Node.js LTS in the sandbox.
 5. `dogan serve`.
 
-Todash needs a terminal program (`x-terminal-emulator`, `gnome-terminal`, `konsole`, `xfce4-terminal` or `xterm`) and a running desktop on the configured screen. The console runs as `dogan`; let that one account draw on your desktop with `xhost +SI:localuser:dogan` (never plain `xhost +`). `dogan doctor` checks that the screen actually answers.
 
-Remove: `sudo userdel -r dogan` removes the account, its sandbox and settings. Run `xhost -SI:localuser:dogan` if you granted screen access.
+Remove: `sudo userdel -r dogan` removes the account, its sandbox and settings.

@@ -2,8 +2,8 @@
 import hashlib, hmac, json, os, re, secrets, time
 from .sandbox import Refused
 
-ACTIONS = {"node_install", "new", "write_files", "install", "build", "publish", "stop", "todash", "delete"}
-STRONG = {"node_install", "install", "build", "publish", "todash", "delete"}   # need the passphrase again
+ACTIONS = {"node_install", "new", "write_files", "install", "build", "publish", "stop", "delete"}
+STRONG = {"node_install", "install", "build", "publish", "delete"}   # need the passphrase again
 RISKY_FILE = re.compile(r"(^|/)(package\.json|server\.js|[^/]*\.config\.[^/]+)$")
 
 class Gate:
