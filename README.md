@@ -1,6 +1,6 @@
 # Pin 0 Dogans
 
-> Dogans now also ships inside [Pin 0](https://github.com/indicaindependent/pin0) 1.3.0 as its **Build an app** panel, with one sign-in. This repository stays the standalone package.
+> Dogans now also ships inside [Pin 0](https://github.com/indicaindependent/pin0) 1.4.0 as its **Build an app** panel, with one sign-in. This repository stays the standalone package.
 
 Add-ons for [Pin 0](https://github.com/indicaindependent/pin0), the private local assistant. A **Dogan** is an add-on you install on the same machine. This package ships one:
 
